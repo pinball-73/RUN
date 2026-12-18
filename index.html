@@ -60,7 +60,21 @@ label{font-size:13px;color:var(--sub)}
       <label style="margin-left:auto">신호 대기</label><input type="number" id="wait" value="20" min="0" max="180" style="width:64px"><label>초/개</label></div>
     <div class="row chips" id="pre"></div>
   </div>
-  <div class="card" id="wx"><span class="sub">출발지 날씨를 불러오는 중…</span></div>
+  <div class="card" id="rec">
+  <div class="row" style="justify-content:space-between"><b>🏃 러닝 기록 (GPS)</b><span class="sub" id="rs">대기 중</span></div>
+  <div class="w" style="grid-template-columns:repeat(3,1fr);text-align:center;margin:8px 0"><div><div class="big" id="rt">00:00</div><div class="sub">시간</div></div><div><div class="big" id="rd">0.00</div><div class="sub">km</div></div><div><div class="big" id="rp">-:--</div><div class="sub">평균 /km</div></div></div>
+  <div class="sub" id="rc2" style="text-align:center">현재 페이스 -:--/km</div>
+  <div class="row" style="margin-top:8px"><button id="rb1" class="on">▶ 시작</button><button id="rb2" style="display:none">⏸ 일시정지</button><button id="rb3" style="display:none">⏹ 종료·저장</button></div>
+  <div class="sub" style="margin-top:6px">기록 중에는 화면을 켜 두고 이 탭을 유지해 주세요. 화면이 꺼지면 GPS가 멈출 수 있어요.</div>
+</div>
+<div class="card">
+  <div class="row" style="justify-content:space-between"><b>📊 내 기록</b><span><button id="hm1" class="on">월별</button> <button id="hm2">연별</button></span></div>
+  <div id="sum" style="margin:6px 0"></div>
+  <b class="sub">최근 기록</b><div id="hl"></div>
+  <div class="row" style="margin-top:8px"><button id="bx">백업 저장</button><button id="bi1">백업 가져오기</button><input type="file" id="bi" accept=".json" hidden></div>
+  <div class="sub" style="margin-top:6px">기록은 이 브라우저에만 저장돼요. 사이트 데이터를 지우면 사라지니 가끔 백업하세요.</div>
+</div>
+<div class="card" id="wx"><span class="sub">출발지 날씨를 불러오는 중…</span></div>
   <footer>데이터: © OpenStreetMap 기여자(지도·Nominatim·Overpass), OSRM(routing.openstreetmap.de), Open-Meteo(날씨·대기질).<br>신호등은 OSM 기준 추정이라 실제와 다를 수 있어요.</footer>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -112,11 +126,18 @@ $('#go').onclick=search;$('#q').onkeydown=e=>{if(e.key==='Enter')search()};
 /* 경로 */
 async function osrm(ws){const u='https://routing.openstreetmap.de/routed-foot/route/v1/foot/'+ws.map(p=>p[1]+','+p[0]).join(';')+'?overview=full&geometries=geojson&alternatives=true';
   try{const j=await(await fetch(u)).json();return(j.routes||[]).map(x=>({dist:x.distance,pts:x.geometry.coordinates.map(c=>[c[1],c[0]])}))}catch(e){return[]}}
-const OV=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
-async function overpass(cs){
-  const body=cs.map(r=>{const c=r.s.map(p=>p[0].toFixed(5)+','+p[1].toFixed(5)).join(',');return`node(around:15,${c})["highway"="traffic_signals"];node(around:15,${c})["crossing"="traffic_signals"];`}).join('');
-  const q=`[out:json][timeout:25];(${body});out;`;
-  for(const s of OV){try{const r=await fetch(s,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'data='+encodeURIComponent(q)});if(!r.ok)continue;const j=await r.json();return j.elements.map(e=>[e.lat,e.lon])}catch(e){}}
+const OV=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter'];
+async function ovFetch(u,q){const c=new AbortController(),t=setTimeout(()=>c.abort(),30000);
+  try{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'data='+encodeURIComponent(q),signal:c.signal});
+    if(!r.ok)throw new Error(r.status);const j=await r.json();
+    if(j.remark&&!j.elements.length)throw new Error(j.remark);
+    return j.elements.filter(e=>e.lat!=null).map(e=>[e.lat,e.lon])}
+  finally{clearTimeout(t)}}
+async function overpass(cs){let S=90,W=180,N=-90,E=-180;
+  cs.forEach(r=>r.pts.forEach(p=>{S=Math.min(S,p[0]);N=Math.max(N,p[0]);W=Math.min(W,p[1]);E=Math.max(E,p[1])}));
+  const m=.0003,bb=`(${(S-m).toFixed(5)},${(W-m).toFixed(5)},${(N+m).toFixed(5)},${(E+m).toFixed(5)})`;
+  const q=`[out:json][timeout:25];(node["highway"="traffic_signals"]${bb};node["crossing"="traffic_signals"]${bb};);out skel;`;
+  for(let i=0;i<2;i++){try{return await Promise.any(OV.map(u=>ovFetch(u,q)))}catch(e){if(i===0)st('신호등 조회 재시도 중…')}}
   return null}
 function count(r,nodes){const l0=r.pts[0][0],xy=r.s.map(p=>toXY(p,l0)),hit=[];
   for(const n of nodes){const q=toXY(n,l0);let ok=false;for(let i=0;i<xy.length-1&&!ok;i++)ok=segD(q,xy[i],xy[i+1])<=15;if(ok&&!hit.some(h=>hav(h,n)<30))hit.push(n)}
@@ -183,6 +204,62 @@ async function weather(){const[la,lo]=P.start.map(x=>x.toFixed(4));$('#wx').inne
     <div class="w"><span>💧 습도 ${c.relative_humidity_2m}%</span><span>💨 바람 ${c.wind_speed_10m.toFixed(1)}m/s</span><span>☔ 강수 ${c.precipitation}mm</span><span>3시간 내 강수확률 ${pp}%</span>
     <span>초미세먼지 ${p25!=null?Math.round(p25)+'㎍ · '+g25(p25):'정보 없음'}</span><span>미세먼지 ${p10!=null?Math.round(p10)+'㎍ · '+g10(p10):'정보 없음'}</span></div><div style="margin-top:8px">${cm.join('<br>')}</div>`}
   catch(e){$('#wx').innerHTML='<span class="sub">날씨 정보를 불러오지 못했어요.</span>'}}
+
+/* 러닝 기록 */
+const LS='runlog.v1';let runs=[];try{runs=JSON.parse(localStorage.getItem(LS)||'[]')}catch(e){}
+const saveRuns=()=>{try{localStorage.setItem(LS,JSON.stringify(runs))}catch(e){alert('기록을 저장하지 못했어요. 브라우저 저장 공간 설정을 확인해 주세요.')}};
+const HL=L.layerGroup().addTo(map);
+let rec=null,wid=null,wl=null,tk=null,live=null,me=null,hm='m';
+const pad=n=>String(n).padStart(2,'0');
+const clk=s=>{s=Math.floor(s);const h=Math.floor(s/3600);return(h?h+':':'')+pad(Math.floor(s%3600/60))+':'+pad(s%60)};
+const pc=(sec,m)=>m>=20?fmtP(Math.round(sec/(m/1000))):'-:--';
+const elapsed=()=>rec?(rec.acc+(rec.state==='run'?Date.now()-rec.seg:0))/1000:0;
+function rui(){const e=elapsed(),d=rec?rec.dist:0;$('#rt').textContent=clk(e);$('#rd').textContent=(d/1000).toFixed(2);$('#rp').textContent=pc(e,d);
+  let cp='-:--';if(rec&&rec.recent.length>1){const a=rec.recent[0],b=rec.recent[rec.recent.length-1],dd=b[1]-a[1],dt=(b[0]-a[0])/1000;if(dd>=20)cp=fmtP(Math.round(dt/(dd/1000)))}
+  $('#rc2').textContent='현재 페이스 '+cp+'/km';
+  const s=!rec?'idle':rec.state;$('#rs').textContent=s==='idle'?'대기 중':s==='run'?'● 기록 중':'일시정지';
+  $('#rb1').style.display=s==='run'?'none':'';$('#rb1').textContent=s==='pause'?'▶ 이어달리기':'▶ 시작';
+  $('#rb2').style.display=s==='run'?'':'none';$('#rb3').style.display=s==='idle'?'none':''}
+function onPos(p){if(!rec||rec.state!=='run')return;const c=p.coords;if(c.accuracy>30)return;const q=[c.latitude,c.longitude];
+  if(!me)me=L.circleMarker(q,{radius:8,color:'#fff',weight:2,fillColor:'#a855f7',fillOpacity:1}).addTo(map);else me.setLatLng(q);
+  if(rec.last){const d=hav(rec.last,q),dt=(p.timestamp-rec.lt)/1000;if(d<3)return;if(dt>0&&d/dt>12)return;rec.dist+=d}
+  rec.last=q;rec.lt=p.timestamp;rec.pts.push(q);rec.recent.push([p.timestamp,rec.dist]);
+  while(rec.recent.length>1&&p.timestamp-rec.recent[0][0]>30000)rec.recent.shift();
+  live.setLatLngs(rec.pts);map.panTo(q)}
+async function rstart(){if(!navigator.geolocation)return alert('이 브라우저는 위치 기능을 지원하지 않아요.');
+  if(!rec){HL.clearLayers();rec={state:'run',t0:Date.now(),acc:0,seg:Date.now(),dist:0,pts:[],last:null,lt:0,recent:[]};
+    live=L.polyline([],{color:'#a855f7',weight:6,opacity:.9}).addTo(map);
+    wid=navigator.geolocation.watchPosition(onPos,()=>st('GPS 오류: 위치 권한과 기기 위치 설정을 확인해 주세요.'),{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+    tk=setInterval(rui,1000)}
+  else{rec.state='run';rec.seg=Date.now();rec.last=null}
+  try{wl=await navigator.wakeLock.request('screen')}catch(e){}
+  rui()}
+function rpause(){if(!rec||rec.state!=='run')return;rec.acc+=Date.now()-rec.seg;rec.state='pause';try{wl&&wl.release()}catch(e){}wl=null;rui()}
+function rstop(){if(!rec)return;if(rec.state==='run')rec.acc+=Date.now()-rec.seg;
+  navigator.geolocation.clearWatch(wid);clearInterval(tk);try{wl&&wl.release()}catch(e){}wl=null;
+  const r=rec,sec=Math.round(r.acc/1000);rec=null;if(me){map.removeLayer(me);me=null}map.removeLayer(live);
+  if(r.dist<50||sec<10)st('거리가 너무 짧아 저장하지 않았어요.');
+  else{runs.push({id:r.t0,t0:r.t0,dur:sec,dist:Math.round(r.dist),pts:r.pts.length>2?rdp(r.pts,3):r.pts});saveRuns();st('기록을 저장했어요.')}
+  rui();hist()}
+function hist(){const g={};
+  runs.forEach(r=>{const d=new Date(r.t0),k=hm==='m'?d.getFullYear()+'-'+pad(d.getMonth()+1):''+d.getFullYear();const o=g[k]||(g[k]={n:0,d:0,t:0});o.n++;o.d+=r.dist;o.t+=r.dur});
+  const ks=Object.keys(g).sort().reverse(),ln='display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);align-items:center';
+  $('#sum').innerHTML=ks.length?ks.map(k=>{const o=g[k];return`<div style="${ln}"><b>${k}</b><span class="sub">${o.n}회 · ${(o.d/1000).toFixed(1)}km · 평균 ${pc(o.t,o.d)}/km · ${fmtT(o.t)}</span></div>`}).join(''):'<span class="sub">아직 기록이 없어요.</span>';
+  $('#hl').innerHTML=[...runs].sort((a,b)=>b.t0-a.t0).slice(0,30).map(r=>{const d=new Date(r.t0);
+    return`<div style="${ln}"><span class="sub">${d.getMonth()+1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())} · ${(r.dist/1000).toFixed(2)}km · ${pc(r.dur,r.dist)}/km · ${clk(r.dur)}</span><span style="white-space:nowrap"><button data-v="${r.id}">보기</button> <button data-x="${r.id}">삭제</button></span></div>`}).join('')}
+$('#hl').onclick=e=>{const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.v){const r=runs.find(x=>x.id==b.dataset.v);if(r&&r.pts.length>1){HL.clearLayers();const l=L.polyline(r.pts,{color:'#a855f7',weight:5}).addTo(HL);map.fitBounds(l.getBounds(),{padding:[40,40]})}}
+  else if(b.dataset.x&&confirm('이 기록을 삭제할까요?')){runs=runs.filter(x=>x.id!=b.dataset.x);saveRuns();hist();HL.clearLayers()}};
+$('#rb1').onclick=rstart;$('#rb2').onclick=rpause;$('#rb3').onclick=rstop;
+$('#hm1').onclick=()=>{hm='m';$('#hm1').classList.add('on');$('#hm2').classList.remove('on');hist()};
+$('#hm2').onclick=()=>{hm='y';$('#hm2').classList.add('on');$('#hm1').classList.remove('on');hist()};
+$('#bx').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(runs)],{type:'application/json'}));a.download='run-log.json';a.click()};
+$('#bi1').onclick=()=>$('#bi').click();
+$('#bi').onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();
+  rd.onload=()=>{try{let n=0;JSON.parse(rd.result).forEach(r=>{if(r&&Number.isFinite(r.id)&&Number.isFinite(r.t0)&&Number.isFinite(r.dur)&&Number.isFinite(r.dist)&&!runs.some(x=>x.id===r.id)){runs.push({id:r.id,t0:r.t0,dur:r.dur,dist:r.dist,pts:Array.isArray(r.pts)?r.pts:[]});n++}});saveRuns();hist();st(n+'개 기록을 가져왔어요.')}catch(x){alert('올바른 백업 파일이 아니에요.')}};
+  rd.readAsText(f);e.target.value=''};
+addEventListener('beforeunload',e=>{if(rec){e.preventDefault();e.returnValue=''}});
+rui();hist();
 
 here();
 </script>
