@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>달리기 경로 · 시간 계산기</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--fg:#1c1e21;--sub:#6b7280;--line:#d9dce1;--acc:#16a34a;--blue:#2563eb;--warn:#b45309;--warnbg:#fef3c7}
+@media(prefers-color-scheme:dark){:root{--bg:#121417;--card:#1d2025;--fg:#e8eaed;--sub:#9aa1ab;--line:#33373e;--acc:#4ade80;--blue:#60a5fa;--warn:#fcd34d;--warnbg:#3a2f0b}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,'Apple SD Gothic Neo','Noto Sans KR',sans-serif}
+#map{height:46%;flex:none}
+#panel{flex:1;overflow:auto;padding:10px 12px calc(16px + env(safe-area-inset-bottom,0px))}
+@media(min-width:900px){body{flex-direction:row}#map{height:auto;flex:1}#panel{flex:none;width:420px;border-left:1px solid var(--line)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:10px}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+button,input{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px;cursor:pointer}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
+input[type=text],input[type=number],input[type=search]{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 8px;min-width:0}
+input[type=search]{flex:1}
+input[type=range]{width:100%}
+#st{color:var(--sub);font-size:13px;margin:2px 0 8px}
+#warn{display:none;background:var(--warnbg);color:var(--warn);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:13px}
+#sr button{display:block;width:100%;text-align:left;border-radius:0;border-width:0 0 1px}
+.pin{width:30px;height:30px;border-radius:50%;color:#fff;font:700 13px/26px system-ui;text-align:center;border:2px solid #fff;box-shadow:0 1px 4px #0007}
+.pin.s{background:#16a34a}.pin.e{background:#dc2626}
+.rc{cursor:pointer;border-width:2px}
+.rc.sel{border-color:var(--acc)}
+.rc h3{margin:0 0 2px;font-size:13px;color:var(--sub)}
+.big{font-size:22px;font-weight:800}
+.sub{color:var(--sub);font-size:13px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px}
+.w{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin-top:6px;font-size:13px}
+.chips button{padding:5px 8px;font-size:13px}
+footer{color:var(--sub);font-size:12px;margin-top:6px}
+label{font-size:13px;color:var(--sub)}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <div class="card">
+    <div class="row">
+      <button id="mS" class="on">출발</button><button id="mE">도착</button><button id="loc">📍현재 위치</button>
+    </div>
+    <div class="row" style="margin-top:8px"><input type="search" id="q" placeholder="장소 검색 (선택된 쪽에 지정)"><button id="go">검색</button></div>
+    <div id="sr"></div>
+  </div>
+  <div id="st">지도를 눌러 출발지와 도착지를 정하세요.</div>
+  <div id="warn"></div>
+  <div id="res"></div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between"><b>페이스</b><span><b id="pv">6:00</b> /km</span></div>
+    <input type="range" id="pace" min="180" max="600" step="5" value="360">
+    <div class="row" style="margin:6px 0"><label>속도</label><input type="number" id="kmh" step="0.1" min="3" max="20" style="width:80px"><label>km/h</label>
+      <label style="margin-left:auto">신호 대기</label><input type="number" id="wait" value="20" min="0" max="180" style="width:64px"><label>초/개</label></div>
+    <div class="row chips" id="pre"></div>
+  </div>
+  <div class="card" id="wx"><span class="sub">출발지 날씨를 불러오는 중…</span></div>
+  <footer>데이터: © OpenStreetMap 기여자(지도·Nominatim·Overpass), OSRM(routing.openstreetmap.de), Open-Meteo(날씨·대기질).<br>신호등은 OSM 기준 추정이라 실제와 다를 수 있어요.</footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const R=6371000,rad=Math.PI/180;
+const map=L.map('map').setView([37.5665,126.978],13);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const RL=L.layerGroup().addTo(map);
+const P={start:null,end:null},M={};let mode='start',C=[],sigOK=true,sel='min',K={},pace=360,tok=0,tC,tW;
+const st=t=>$('#st').textContent=t;
+const pin=(c,t)=>L.divIcon({className:'',html:`<div class="pin ${c}">${t}</div>`,iconSize:[30,30],iconAnchor:[15,15]});
+
+/* 기하 */
+const hav=(a,b)=>{const dl=(b[0]-a[0])*rad,dn=(b[1]-a[1])*rad,x=Math.sin(dl/2)**2+Math.cos(a[0]*rad)*Math.cos(b[0]*rad)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(x))};
+const toXY=(p,l0)=>[p[1]*rad*R*Math.cos(l0*rad),p[0]*rad*R];
+function segD(p,a,b){const dx=b[0]-a[0],dy=b[1]-a[1];let t=dx||dy?((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy):0;t=Math.max(0,Math.min(1,t));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)}
+function rdp(pts,eps){const l0=pts[0][0],xy=pts.map(p=>toXY(p,l0)),keep=new Uint8Array(pts.length);keep[0]=keep[pts.length-1]=1;const s=[[0,pts.length-1]];
+  while(s.length){const[i,j]=s.pop();let m=0,k=-1;for(let n=i+1;n<j;n++){const d=segD(xy[n],xy[i],xy[j]);if(d>m){m=d;k=n}}if(m>eps){keep[k]=1;s.push([i,k],[k,j])}}
+  return pts.filter((_,i)=>keep[i])}
+const samp=(p,n)=>Array.from({length:n},(_,i)=>p[Math.round(i*(p.length-1)/(n-1))]);
+const same=(a,b)=>Math.abs(a.dist-b.dist)/a.dist<.02&&samp(a.pts,10).reduce((s,p,i)=>s+hav(p,samp(b.pts,10)[i]),0)/10<25;
+function vias(a,b){const l0=a[0],A=toXY(a,l0),B=toXY(b,l0),dx=B[0]-A[0],dy=B[1]-A[1],L0=Math.hypot(dx,dy),vx=dx/L0,vy=dy/L0,off=L0*.15,out=[];
+  for(const t of[.5,.3,.7])for(const s of[1,-1]){const x=A[0]+dx*t-vy*s*off,y=A[1]+dy*t+vx*s*off;out.push([y/(R*rad),x/(R*rad*Math.cos(l0*rad))])}return out}
+
+/* 핀·모드 */
+function setMode(m){mode=m;$('#mS').classList.toggle('on',m==='start');$('#mE').classList.toggle('on',m==='end')}
+function setPoint(w,ll,pan){P[w]=ll;
+  if(M[w])M[w].setLatLng(ll);else{M[w]=L.marker(ll,{draggable:true,icon:pin(w==='start'?'s':'e',w==='start'?'출':'도')}).addTo(map);M[w].on('dragend',()=>{const p=M[w].getLatLng();P[w]=[p.lat,p.lng];changed(w)})}
+  if(w==='start')setMode('end');
+  if(pan&&!(P.start&&P.end))map.setView(ll,15);
+  changed(w)}
+function changed(w){if(w==='start'){clearTimeout(tW);tW=setTimeout(weather,400)}
+  if(P.start&&P.end){clearTimeout(tC);tC=setTimeout(calc,300)}}
+map.on('click',e=>setPoint(mode,[e.latlng.lat,e.latlng.lng]));
+$('#mS').onclick=()=>setMode('start');$('#mE').onclick=()=>setMode('end');
+function here(){if(!navigator.geolocation)return st('이 브라우저는 위치 기능을 지원하지 않아요.');
+  navigator.geolocation.getCurrentPosition(p=>setPoint('start',[p.coords.latitude,p.coords.longitude],true),()=>st('현재 위치를 가져오지 못했어요. 지도를 눌러 출발지를 정하세요.'),{enableHighAccuracy:true,timeout:10000})}
+$('#loc').onclick=here;
+
+/* 검색 */
+async function search(){const q=$('#q').value.trim();if(!q)return;$('#sr').textContent='검색 중…';
+  try{const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=ko&q='+encodeURIComponent(q));const j=await r.json();$('#sr').innerHTML='';
+    if(!j.length)$('#sr').textContent='결과가 없어요.';
+    j.forEach(x=>{const b=document.createElement('button');b.textContent=x.display_name;b.onclick=()=>{$('#sr').innerHTML='';setPoint(mode,[+x.lat,+x.lon],true);if(P.start&&P.end)map.setView([+x.lat,+x.lon],map.getZoom())};$('#sr').appendChild(b)})}
+  catch(e){$('#sr').textContent='검색에 실패했어요.'}}
+$('#go').onclick=search;$('#q').onkeydown=e=>{if(e.key==='Enter')search()};
+
+/* 경로 */
+async function osrm(ws){const u='https://routing.openstreetmap.de/routed-foot/route/v1/foot/'+ws.map(p=>p[1]+','+p[0]).join(';')+'?overview=full&geometries=geojson&alternatives=true';
+  try{const j=await(await fetch(u)).json();return(j.routes||[]).map(x=>({dist:x.distance,pts:x.geometry.coordinates.map(c=>[c[1],c[0]])}))}catch(e){return[]}}
+const OV=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+async function overpass(cs){
+  const body=cs.map(r=>{const c=r.s.map(p=>p[0].toFixed(5)+','+p[1].toFixed(5)).join(',');return`node(around:15,${c})["highway"="traffic_signals"];node(around:15,${c})["crossing"="traffic_signals"];`}).join('');
+  const q=`[out:json][timeout:25];(${body});out;`;
+  for(const s of OV){try{const r=await fetch(s,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'data='+encodeURIComponent(q)});if(!r.ok)continue;const j=await r.json();return j.elements.map(e=>[e.lat,e.lon])}catch(e){}}
+  return null}
+function count(r,nodes){const l0=r.pts[0][0],xy=r.s.map(p=>toXY(p,l0)),hit=[];
+  for(const n of nodes){const q=toXY(n,l0);let ok=false;for(let i=0;i<xy.length-1&&!ok;i++)ok=segD(q,xy[i],xy[i+1])<=15;if(ok&&!hit.some(h=>hav(h,n)<30))hit.push(n)}
+  return hit}
+
+async function calc(){const my=++tok,a=P.start,b=P.end;C=[];RL.clearLayers();$('#res').innerHTML='';$('#warn').style.display='none';
+  if(hav(a,b)>30000){st('직선거리가 30km를 넘어요. 더 가까운 곳을 골라 주세요.');return}
+  st('경로 계산 중…');
+  const all=(await Promise.all([osrm([a,b]),...vias(a,b).map(v=>osrm([a,v,b]))])).flat();if(my!==tok)return;
+  if(!all.length){st('경로를 찾지 못했어요. 도로에 가까운 곳을 골라 주세요.');return}
+  all.sort((x,y)=>x.dist-y.dist);const cs=[];
+  for(const r of all){if(r.dist>all[0].dist*1.6||cs.some(c=>same(c,r)))continue;cs.push(r);if(cs.length>=8)break}
+  cs.forEach(r=>r.s=rdp(r.pts,6));C=cs;
+  st('신호등 조회 중…');
+  const nodes=await overpass(cs);if(my!==tok)return;
+  sigOK=!!nodes;
+  if(sigOK)cs.forEach(r=>{r.sig=count(r,nodes);r.n=r.sig.length});
+  else{cs.forEach(r=>{r.sig=[];r.n=0});const w=$('#warn');w.textContent='⚠️ 신호등 정보를 받지 못해 최단 경로만 보여드려요. 소요시간에는 신호 대기가 반영되지 않았어요.';w.style.display='block'}
+  const sh=cs[0],mn=sigOK?cs.filter(r=>r.dist<=sh.dist*1.5).sort((x,y)=>x.n-y.n||x.dist-y.dist)[0]:sh;
+  K={short:sh,min:mn};sel=sigOK?'min':'short';
+  st(`후보 ${cs.length}개 중에서 골랐어요.`);
+  draw(true);cards()}
+
+function draw(fit){RL.clearLayers();if(!K.short)return;
+  const same1=K.min===K.short,items=[];
+  if(same1)items.push(['min',K.min,'#16a34a']);else{if(sigOK)items.push(['min',K.min,'#16a34a']);items.push(['short',K.short,'#2563eb'])}
+  const isSel=k=>k===sel||(same1&&true);
+  items.sort((x,y)=>isSel(x[0])-isSel(y[0]));
+  items.forEach(([k,r,c])=>{const on=isSel(k);L.polyline(r.pts,{color:c,weight:on?7:4,opacity:on?.95:.5,dashArray:on?null:'6 8'}).addTo(RL).on('click',()=>{sel=k;draw();cards()})});
+  K[sel].sig.forEach(p=>L.circleMarker(p,{radius:5,color:'#fff',weight:1.5,fillColor:'#f97316',fillOpacity:1}).addTo(RL));
+  if(fit)map.fitBounds(L.polyline((K.short.pts)).getBounds().extend(K[sel].pts[0]),{padding:[40,40]})}
+
+/* 시간 */
+const fmtT=s=>{s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+'시간 ':'')+m+'분'+(h?'':' '+x+'초')};
+const fmtP=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+function cards(){if(!K.short)return;const w=+$('#wait').value||0,same1=K.min===K.short;
+  const defs=same1?[['min','신호등 최소 · 최단 경로와 동일','#16a34a']]:sigOK?[['min','신호등 최소 경로','#16a34a'],['short','최단 경로','#2563eb']]:[['short','최단 경로','#2563eb']];
+  $('#res').innerHTML=defs.map(([k,t,c])=>{const r=K[k],tot=r.dist/1000*pace+(sigOK?r.n*w:0),arr=new Date(Date.now()+tot*1000).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false});
+    let ex='';if(k==='min'&&!same1){const dd=r.dist-K.short.dist,dn=r.n-K.short.n;ex=`<div class="sub">최단 대비 ${dd>=0?'+':'−'}${(Math.abs(dd)/1000).toFixed(2)}km · 신호등 ${dn>=0?'+':'−'}${Math.abs(dn)}개</div>`}
+    return`<div class="card rc ${(sel===k||same1)?'sel':''}" data-k="${k}"><h3><span class="dot" style="background:${c}"></span>${t}</h3><div class="big">${fmtT(tot)}</div><div class="sub">${(r.dist/1000).toFixed(2)}km${sigOK?` · 신호등 ${r.n}개`:''} · 지금 출발하면 ${arr} 도착</div>${ex}</div>`}).join('');
+  document.querySelectorAll('.rc').forEach(e=>e.onclick=()=>{sel=e.dataset.k;draw();cards()})}
+function setPace(s,src){pace=Math.max(180,Math.min(600,Math.round(s/5)*5));$('#pv').textContent=fmtP(pace);if(src!=='s')$('#pace').value=pace;if(src!=='k')$('#kmh').value=(3600/pace).toFixed(1);cards()}
+$('#pace').oninput=e=>setPace(+e.target.value,'s');
+$('#kmh').oninput=e=>{const v=+e.target.value;if(v>0)setPace(3600/v,'k')};
+$('#wait').oninput=cards;
+[300,330,360,420,480,540].forEach(s=>{const b=document.createElement('button');b.textContent=fmtP(s);b.onclick=()=>setPace(s);$('#pre').appendChild(b)});
+setPace(360);
+
+/* 날씨 */
+const WX=c=>c===0?['☀️','맑음']:c<=2?['🌤️','구름 조금']:c===3?['☁️','흐림']:c<=48?['🌫️','안개']:c<=57?['🌦️','이슬비']:c<=67?['🌧️','비']:c<=77?['❄️','눈']:c<=82?['🌧️','소나기']:c<=86?['🌨️','눈 소나기']:['⛈️','뇌우'];
+const g25=v=>v<=15?'좋음':v<=35?'보통':v<=75?'나쁨':'매우 나쁨',g10=v=>v<=30?'좋음':v<=80?'보통':v<=150?'나쁨':'매우 나쁨';
+async function weather(){const[la,lo]=P.start.map(x=>x.toFixed(4));$('#wx').innerHTML='<span class="sub">날씨를 불러오는 중…</span>';
+  try{const[f,a]=await Promise.all([
+    fetch(`https://api.open-meteo.com/v1/forecast?latitude=${la}&longitude=${lo}&current=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m&hourly=precipitation_probability&wind_speed_unit=ms&timezone=auto&forecast_hours=3`).then(r=>r.json()),
+    fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${la}&longitude=${lo}&current=pm2_5,pm10&timezone=auto`).then(r=>r.json()).catch(()=>null)]);
+    const c=f.current,pp=Math.max(...(f.hourly.precipitation_probability||[0]).filter(x=>x!=null),0),[em,tx]=WX(c.weather_code),p25=a&&a.current?a.current.pm2_5:null,p10=a&&a.current?a.current.pm10:null,cm=[];
+    if(c.apparent_temperature>=30)cm.push('체감 30℃ 이상으로 매우 더워요. 쉬운 페이스로 짧게, 물 챙기세요.');else if(c.apparent_temperature>=25)cm.push('체감 25℃ 이상으로 더워요. 수분 보충하세요.');
+    if(c.apparent_temperature<=0)cm.push('영하권이라 추워요. 충분히 준비운동하고 껴입으세요.');
+    if(c.precipitation>0||pp>=60)cm.push('비 소식이 있어요. 미끄러움에 주의하세요.');
+    if(c.wind_speed_10m>=8)cm.push('바람이 강해요.');
+    if(p25!=null&&p25>35)cm.push('초미세먼지가 나빠요. 실내 운동을 고려해 보세요.');
+    if(!cm.length)cm.push('달리기 좋은 날씨예요 👍');
+    $('#wx').innerHTML=`<div class="row" style="justify-content:space-between"><b>출발지 날씨</b><span class="sub">${em} ${tx}</span></div><div class="big">${Math.round(c.temperature_2m)}℃ <span class="sub">체감 ${Math.round(c.apparent_temperature)}℃</span></div>
+    <div class="w"><span>💧 습도 ${c.relative_humidity_2m}%</span><span>💨 바람 ${c.wind_speed_10m.toFixed(1)}m/s</span><span>☔ 강수 ${c.precipitation}mm</span><span>3시간 내 강수확률 ${pp}%</span>
+    <span>초미세먼지 ${p25!=null?Math.round(p25)+'㎍ · '+g25(p25):'정보 없음'}</span><span>미세먼지 ${p10!=null?Math.round(p10)+'㎍ · '+g10(p10):'정보 없음'}</span></div><div style="margin-top:8px">${cm.join('<br>')}</div>`}
+  catch(e){$('#wx').innerHTML='<span class="sub">날씨 정보를 불러오지 못했어요.</span>'}}
+
+here();
+</script>
+</body>
+</html>
